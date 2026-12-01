@@ -556,10 +556,11 @@ window.addEventListener('keydown', (e) => {
         }
 
         function classifyHand(lm) {
-            const pinchD = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+            const d48 = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);   // 拇指尖-食指尖
+            const d46 = Math.hypot(lm[4].x - lm[6].x, lm[4].y - lm[6].y);   // 拇指尖-食指根部
             const idx = fingerUp(lm, 8, 6), mid = fingerUp(lm, 12, 10), ring = fingerUp(lm, 16, 14), pinky = fingerUp(lm, 20, 18);
             const upCount = (idx ? 1 : 0) + (mid ? 1 : 0) + (ring ? 1 : 0) + (pinky ? 1 : 0);
-            if (pinchD < 0.075 && !mid && !ring) return 'pinch';
+            if (d48 < 0.05 && d46 > 0.06) return 'pinch';   // 指尖相触，且拇指离食指根部有距离（区别于握拳）
             if (upCount >= 4) return 'palm';
             if (upCount <= 1) return 'fist';
             return 'other';
@@ -574,12 +575,13 @@ window.addEventListener('keydown', (e) => {
             STATE.hand.y = (lm[9].y - 0.5) * 2;
             const g = classifyHand(lm);
             STATE.hand.gesture = g;
-            if (g !== gestPrev) { gestPrev = g; gestSince = now; }
+            const rising = (g !== gestPrev);
+            if (rising) { gestPrev = g; gestSince = now; }
             if (STATE.mode === 'FOCUS') { if (g !== 'pinch') setMode('SCATTER'); return; }
-            if (g === 'pinch' && now - gestLastGrab > 1500) { gestLastGrab = now; triggerPhotoGrab(); return; }
-            if (now - gestSince > 350 && now - gestLastMode > 700) {
-                if (g === 'palm' && STATE.mode === 'TREE') { gestLastMode = now; setMode('SCATTER'); }
-                else if (g === 'fist' && STATE.mode === 'SCATTER') { gestLastMode = now; setMode('TREE'); }
+            if (g === 'pinch' && rising && now - gestLastGrab > 2000) { gestLastGrab = now; triggerPhotoGrab(); return; }
+            if (now - gestSince > 300 && now - gestLastMode > 600) {
+                if (g === 'palm' && STATE.mode !== 'SCATTER') { gestLastMode = now; setMode('SCATTER'); }
+                else if (g === 'fist' && STATE.mode !== 'TREE') { gestLastMode = now; setMode('TREE'); }
             }
             refreshHint();
         }
