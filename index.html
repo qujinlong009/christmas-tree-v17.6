@@ -274,7 +274,8 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             const modeName = STATE.mode === 'TREE' ? '聚合 (圣诞树)' : (STATE.mode === 'SCATTER' ? '散开 (星云)' : '抓取照片');
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
-            const text = '状态: ' + modeName + tip + cam;
+            const gest = (STATE.hand && STATE.hand.detected && STATE.hand.gesture) ? (' · 手: ' + ({ pinch: '捏合', palm: '手掌', fist: '握拳' }[STATE.hand.gesture] || '识别中')) : '';
+            const text = '状态: ' + modeName + tip + gest + cam;
             if (hint.innerText !== text) hint.innerText = text;
         }
 
@@ -456,7 +457,7 @@ window.addEventListener('keydown', (e) => {
 
         function camHint() {
             switch (CAM_STATE) {
-                case 'live': return STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）';
+                case 'live': return STATE.hand.detected ? ' · 手势识别中' : ' · 把手放进镜头 20-30cm（握拳=聚合 / 手掌=散开 / 捏合=抓图）';
                 case 'requesting': return ' · 摄像头连接中…';
                 case 'denied': return ' · 摄像头权限被拒：点『重试』';
                 case 'busy': return ' · 摄像头被其他页面占用：关掉后用『重试』';
@@ -546,7 +547,43 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
+        // ---------- 手势识别 v17.6.6：握拳=聚合 / 手掌=散开 / 捏合=抓图 ----------
+        let gestPrev = '', gestSince = 0, gestLastMode = 0, gestLastGrab = 0;
+
+        function fingerUp(lm, tip, pip) {
+            const w = lm[0];
+            return Math.hypot(lm[tip].x - w.x, lm[tip].y - w.y) > Math.hypot(lm[pip].x - w.x, lm[pip].y - w.y) * 1.12;
+        }
+
+        function classifyHand(lm) {
+            const pinchD = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+            const idx = fingerUp(lm, 8, 6), mid = fingerUp(lm, 12, 10), ring = fingerUp(lm, 16, 14), pinky = fingerUp(lm, 20, 18);
+            const upCount = (idx ? 1 : 0) + (mid ? 1 : 0) + (ring ? 1 : 0) + (pinky ? 1 : 0);
+            if (pinchD < 0.075 && !mid && !ring) return 'pinch';
+            if (upCount >= 4) return 'palm';
+            if (upCount <= 1) return 'fist';
+            return 'other';
+        }
+
+        function processGestures(r) {
+            const now = performance.now();
+            if (!r.landmarks || r.landmarks.length === 0) { STATE.hand.detected = false; STATE.hand.gesture = ''; return; }
+            const lm = r.landmarks[0];
+            STATE.hand.detected = true;
+            STATE.hand.x = (lm[9].x - 0.5) * 2;
+            STATE.hand.y = (lm[9].y - 0.5) * 2;
+            const g = classifyHand(lm);
+            STATE.hand.gesture = g;
+            if (g !== gestPrev) { gestPrev = g; gestSince = now; }
+            if (STATE.mode === 'FOCUS') { if (g !== 'pinch') setMode('SCATTER'); return; }
+            if (g === 'pinch' && now - gestLastGrab > 1500) { gestLastGrab = now; triggerPhotoGrab(); return; }
+            if (now - gestSince > 350 && now - gestLastMode > 700) {
+                if (g === 'palm' && STATE.mode === 'TREE') { gestLastMode = now; setMode('SCATTER'); }
+                else if (g === 'fist' && STATE.mode === 'SCATTER') { gestLastMode = now; setMode('TREE'); }
+            }
+            refreshHint();
+        }
+        window.__classifyHand = classifyHand; window.__processGestures = processGestures;
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
@@ -594,7 +631,7 @@ window.addEventListener('keydown', (e) => {
 
             // Updated Rotation Logic
 if(manualRotateState.x!==0||manualRotateState.y!==0){const s=CONFIG.interaction.rotationSpeed*2.0;STATE.rotation.x+=manualRotateState.x*s*dt;STATE.rotation.y+=manualRotateState.y*s*dt;}
-            else if(STATE.mode==='SCATTER'&&STATE.hand.detected){const th=0.3,s=CONFIG.interaction.rotationSpeed;if(STATE.hand.x>th)STATE.rotation.y-=s*dt*(STATE.hand.x-th);else if(STATE.hand.x<-th)STATE.rotation.y-=s*dt*(STATE.hand.x+th);if(STATE.hand.y<-th)STATE.rotation.x+=s*dt*(-STATE.hand.y-th);else if(STATE.hand.y>th)STATE.rotation.x-=s*dt*(STATE.hand.y-th);}
+            else if(STATE.hand.detected&&STATE.mode!=='FOCUS'){const th=0.3,s=CONFIG.interaction.rotationSpeed;if(STATE.hand.x>th)STATE.rotation.y-=s*dt*(STATE.hand.x-th);else if(STATE.hand.x<-th)STATE.rotation.y-=s*dt*(STATE.hand.x+th);if(STATE.hand.y<-th)STATE.rotation.x+=s*dt*(-STATE.hand.y-th);else if(STATE.hand.y>th)STATE.rotation.x-=s*dt*(STATE.hand.y-th);}
             else{if(STATE.mode==='TREE'){STATE.rotation.y+=0.3*dt;STATE.rotation.x+=(0-STATE.rotation.x)*2.0*dt;}else STATE.rotation.y+=0.1*dt;}
             
             mainGroup.rotation.y=STATE.rotation.y;mainGroup.rotation.x=STATE.rotation.x;
